@@ -66,7 +66,7 @@ COMMANDS = {
     "veroyatnost": "вероятность",
     "informatika": "информатика",
     "angliyskiy": "иностранный язык",
-    "2.2": "Версия(Не трогать)",
+    "version": "2.2(Не трогать)",
 }
 
 SCHEDULE_ALIASES = {
