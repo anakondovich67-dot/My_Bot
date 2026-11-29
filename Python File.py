@@ -1058,8 +1058,8 @@ async def forward_user_message(message: Message):
         return
 
     try:
-        # Пересылаем исходное сообщение, в том числе фото
-        await bot.forward_message(
+        # Копируем сообщение без указания отправителя
+        await bot.copy_message(
             chat_id=GROUP_1_ID,
             from_chat_id=GROUP_2_ID,
             message_id=message.message_id,
