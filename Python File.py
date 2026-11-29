@@ -1309,6 +1309,10 @@ async def setup_commands():
             command="qq",
             description="Завершить пересылку",
         ),
+        BotCommand(
+            command="2.2",
+            description="Версия(Не трогать)",
+        ),
     ])
 
     scope = BotCommandScopeChat(chat_id=GROUP_2_ID)
