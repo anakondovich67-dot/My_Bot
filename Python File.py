@@ -1205,15 +1205,7 @@ async def homework_message(message: Message):
         and (m.chat.id, m.from_user.id) not in forwarding_users
     )
 )
-@dp.message(
-    F.chat.id == GROUP_2_ID,
-    F.photo,
-    lambda m: (
-        m.from_user is not None
-        and (m.chat.id, m.from_user.id) not in pending_dz
-        and (m.chat.id, m.from_user.id) not in forwarding_users
-    )
-)
+
 async def photo_homework_message(message: Message):
     if not message.caption:
         return
