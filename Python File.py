@@ -66,6 +66,7 @@ COMMANDS = {
     "veroyatnost": "вероятность",
     "informatika": "информатика",
     "angliyskiy": "иностранный язык",
+    "2.2": "Версия(Не трогать)",
 }
 
 SCHEDULE_ALIASES = {
@@ -1308,10 +1309,6 @@ async def setup_commands():
         BotCommand(
             command="qq",
             description="Завершить пересылку",
-        ),
-        BotCommand(
-            command="2.2",
-            description="Версия(Не трогать)",
         ),
     ])
 
