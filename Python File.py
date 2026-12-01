@@ -66,7 +66,7 @@ COMMANDS = {
     "veroyatnost": "вероятность",
     "informatika": "информатика",
     "angliyskiy": "иностранный язык",
-    "version": "2.2(Не трогать)",
+    "version": "2.3(Не трогать)",
 }
 
 SCHEDULE_ALIASES = {
@@ -173,6 +173,9 @@ def esc(text: str) -> str:
 def norm(text: str) -> str:
     return " ".join(text.lower().replace("ё", "е").split())
 
+def norm_variant(text: str) -> str:
+    return re.sub(r"\s*,\s*", ", ", norm(text))
+
 
 def split_level(key: str) -> tuple[str, str | None]:
     for level in ("база", "профиль"):
@@ -190,7 +193,7 @@ for _keys in GROUPS.values():
     _keys.sort(key=lambda k: k.endswith("профиль"))
 
 VARIANT_TO_KEY = {
-    norm(v): key
+    norm_variant(v): key
     for key, variants in VARIANTS.items()
     for v in variants
 }
@@ -336,8 +339,20 @@ def extract_text(raw: str) -> str | None:
     return match.group(1).strip() or None
 
 
+def remove_room(name: str) -> str:
+    return re.sub(
+        r"(?:,\s*|\s+)(?:(?:кабинет|каб\.?)\s*)?\d+\s*(?:кабинет|каб\.?)?\s*[,./\\]*\s*$",
+        "",
+        name,
+        flags=re.IGNORECASE,
+    ).strip()
+
+
 def lesson_items(name: str) -> list[tuple[str | None, str]]:
     n = norm(name)
+
+    # Убираем номер кабинета
+    n = norm(remove_room(n))
 
     # Убираем лишние знаки в конце названия предмета
     n = re.sub(r"[\s/\\.,;:]+$", "", n)
@@ -387,7 +402,7 @@ def homework_items(lines: list[str]):
             # например, «Алгебра, база».
             name = line.strip()
 
-            n = norm(name)
+            n = norm(remove_room(name))
             n = re.sub(r"[\s/\\.,;:]+$", "", n)
 
             level_match = LEVEL_RE.match(n)
@@ -568,12 +583,15 @@ async def send_subject_command(message: Message, group: str):
 # ---------- ЗАПИСЬ ДЗ С ТАЙМЕРОМ ----------
 
 def _variant_pattern(variant: str) -> str:
-    words = (
-        re.escape(w).replace("е", "[её]")
-        for w in variant.split()
-    )
+    parts = variant.split(",")
 
-    return r"\s+".join(words)
+    return r"\s*,\s*".join(
+        r"\s+".join(
+            re.escape(w).replace("е", "[её]")
+            for w in part.split()
+        )
+        for part in parts
+    )
 
 
 def remove_subject_prefix(text: str) -> str:
@@ -612,7 +630,7 @@ def parse_homework(text: str):
     if not match:
         return None
 
-    key = VARIANT_TO_KEY.get(norm(match.group(1)))
+    key = VARIANT_TO_KEY.get(norm_variant(match.group(1)))
     body = match.group(2).strip()
 
     if not key or not body:
@@ -646,7 +664,7 @@ def parse_photo_homework(caption: str):
     if not match:
         return None
 
-    key = VARIANT_TO_KEY.get(norm(match.group(1)))
+    key = VARIANT_TO_KEY.get(norm_variant(match.group(1)))
 
     if not key:
         return None
