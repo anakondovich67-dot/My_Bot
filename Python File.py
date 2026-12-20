@@ -66,7 +66,7 @@ COMMANDS = {
     "veroyatnost": "вероятность",
     "informatika": "информатика",
     "angliyskiy": "иностранный язык",
-    "version": "2.3(Не трогать)",
+    "version": "2.3.1(Не трогать)",
 }
 
 SCHEDULE_ALIASES = {
@@ -613,27 +613,37 @@ def remove_subject_prefix(text: str) -> str:
     ).strip()
 
 
+
 HW_RE = re.compile(
     r"^\s*("
     + "|".join(
         _variant_pattern(v)
         for v in sorted(VARIANT_TO_KEY, key=len, reverse=True)
     )
-    + r")(?:\s*:\s*|\s+)(.+)$",
+    + r")(?:\s*:\s*|\s+|$)(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
 
+
+
 def parse_homework(text: str):
+    if not text:
+        return None
+
     match = HW_RE.match(text)
 
     if not match:
         return None
 
     key = VARIANT_TO_KEY.get(norm_variant(match.group(1)))
-    body = match.group(2).strip()
+    body = (match.group(2) or "").strip()
 
-    if not key or not body:
+    if not key:
+        return None
+
+    # Для текстового ДЗ обязательно должно быть задание.
+    if not body:
         return None
 
     return key, body
@@ -643,33 +653,22 @@ def parse_photo_homework(caption: str):
     if not caption:
         return None
 
-    # Сначала пробуем обычный формат: «Химия: § 12»
-    parsed = parse_homework(caption)
-
-    if parsed:
-        return parsed
-
-    # Отдельно разрешаем пустое ДЗ: «Химия:»
-    match = re.match(
-        r"^\s*("
-        + "|".join(
-            _variant_pattern(v)
-            for v in sorted(VARIANT_TO_KEY, key=len, reverse=True)
-        )
-        + r")\s*:\s*$",
-        caption,
-        re.IGNORECASE,
-    )
+    match = HW_RE.match(caption)
 
     if not match:
         return None
 
     key = VARIANT_TO_KEY.get(norm_variant(match.group(1)))
+    body = (match.group(2) or "").strip()
 
     if not key:
         return None
 
-    return key, ""
+    # Для фото разрешаем пустую подпись после предмета.
+    return key, body
+
+
+
 
 
 def confirm_text(left: int) -> str:
@@ -689,6 +688,9 @@ def cancel_kb():
 
 pending: set[tuple[int, int]] = set()
 background_tasks: set[asyncio.Task] = set()
+
+# Активный таймер для каждого предмета
+homework_timer_tasks: dict[str, tuple[asyncio.Task, Message]] = {}
 
 
 async def safe_edit(
@@ -713,42 +715,94 @@ async def finish(msg: Message, text: str):
 async def run_timer(sent: Message, key_: str, homework):
     timer_key = (sent.chat.id, sent.message_id)
 
-    left = TIMER_SECONDS
+    try:
+        left = TIMER_SECONDS
 
-    while left > 0:
-        wait = min(TIMER_STEP, left)
+        while left > 0:
+            wait = min(TIMER_STEP, left)
 
-        await asyncio.sleep(wait)
-        left -= wait
+            await asyncio.sleep(wait)
+            left -= wait
 
-        if timer_key not in pending:
-            return
+            if timer_key not in pending:
+                return
 
-        if left > 0:
-            await safe_edit(
-                sent,
-                confirm_text(left),
-                cancel_kb(),
-            )
+            if left > 0:
+                await safe_edit(
+                    sent,
+                    confirm_text(left),
+                    cancel_kb(),
+                )
 
-    pending.discard(timer_key)
+        pending.discard(timer_key)
 
-    # Приводим обычный текст к единому формату.
-    if isinstance(homework, str):
-        homework = {
-            "type": "text",
-            "text": homework,
-        }
+        if isinstance(homework, str):
+            homework = {
+                "type": "text",
+                "text": homework,
+            }
 
-    save_homework(key_, homework)
+        save_homework(key_, homework)
 
-    await finish(sent, "Запись дз успешна ✅")
+        await finish(sent, "Запись дз успешна ✅")
+
+    finally:
+        pending.discard(timer_key)
+
+        current = homework_timer_tasks.get(key_)
+
+        if current and current[0] is asyncio.current_task():
+            homework_timer_tasks.pop(key_, None)
+
+
+async def cancel_homework_timer(key_: str):
+    old = homework_timer_tasks.pop(key_, None)
+
+    if not old:
+        return
+
+    task, sent = old
+
+    pending.discard((sent.chat.id, sent.message_id))
+
+    task.cancel()
+
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    await safe_delete(sent.chat.id, sent.message_id)
+
+
+async def start_homework_timer(
+    sent: Message,
+    key_: str,
+    homework,
+):
+    # Отменяем предыдущую запись этого же предмета
+    await cancel_homework_timer(key_)
+
+    timer_key = (sent.chat.id, sent.message_id)
+    pending.add(timer_key)
+
+    task = asyncio.create_task(
+        run_timer(sent, key_, homework)
+    )
+
+    homework_timer_tasks[key_] = (task, sent)
+
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
 
 
 # ---------- /DZ: СОСТОЯНИЕ ВЫБОРА ----------
 
 # (chat_id, user_id) -> информация о текущем выборе
 pending_dz: dict[tuple[int, int], dict] = {}
+
+
+
 
 
 def make_subject_keyboard() -> ReplyKeyboardMarkup:
@@ -934,6 +988,8 @@ async def dz_subject_selection(message: Message):
             message,
         )
         return
+
+    await cancel_homework_timer(selected)
 
     save_homework(selected, state["homework"])
     pending_dz.pop(state_key, None)
@@ -1143,27 +1199,72 @@ async def subject_command(message: Message):
     await delete_message(message)
 
 
-# ---------- АВТОМАТИЧЕСКОЕ ОБНАРУЖЕНИЕ РАСПИСАНИЯ ----------
+# ---------- АВТОМАТИЧЕСКАЯ ОТПРАВКА ИЗ ПЕРВОЙ ГРУППЫ ----------
 
-@dp.message(F.chat.id == GROUP_1_ID, F.text)
+def is_source_sender(message: Message) -> bool:
+    expected = norm(SENDER_NAME)
+
+    if message.from_user:
+        if norm(message.from_user.full_name) == expected:
+            return True
+
+    if message.sender_chat:
+        if norm(message.sender_chat.title) == expected:
+            return True
+
+    return False
+
+
+@dp.message(F.chat.id == GROUP_1_ID)
 async def from_group_1(message: Message):
-    text = extract_text(message.text)
+    raw = message.text or message.caption
+    text = extract_text(raw) if raw else None
 
-    if not text:
+    # Если есть префикс SENDER_NAME:, используем его.
+    # Иначе проверяем имя реального отправителя.
+    if text is None:
+        if not is_source_sender(message):
+            return
+
+        # Для сообщения с текстом или подписью
+        # оставляем исходное содержимое.
+        if message.text:
+            return
+
+    # Обычный текст
+    if message.text:
+        if not text:
+            return
+
+        if SCHEDULE_RE.match(text):
+            save_schedule(text)
+            await send_schedule(GROUP_2_ID, text)
+        else:
+            await bot.send_message(
+                GROUP_2_ID,
+                esc(text),
+            )
+
         return
 
-    if SCHEDULE_RE.match(text):
-        save_schedule(text)
+    # Фото, документы, видео и другие копируемые сообщения
+    kwargs = {}
 
-        # Отправляем расписание и фотографии ДЗ.
-        await send_schedule(GROUP_2_ID, text)
+    if message.caption and text is not None:
+        kwargs["caption"] = esc(text)
+        kwargs["parse_mode"] = ParseMode.HTML
 
-    else:
-        await bot.send_message(
-            GROUP_2_ID,
-            esc(text),
+    try:
+        await bot.copy_message(
+            chat_id=GROUP_2_ID,
+            from_chat_id=GROUP_1_ID,
+            message_id=message.message_id,
+            **kwargs,
         )
-
+    except TelegramAPIError:
+        logging.exception(
+            "Не удалось скопировать сообщение из первой группы"
+        )
 
 # ---------- АВТОМАТИЧЕСКОЕ ОБНАРУЖЕНИЕ ТЕКСТОВОГО ДЗ ----------
 
@@ -1202,14 +1303,11 @@ async def homework_message(message: Message):
             reply_markup=cancel_kb(),
         )
 
-    pending.add((sent.chat.id, sent.message_id))
-
-    task = asyncio.create_task(
-        run_timer(sent, subject_key, body)
+    await start_homework_timer(
+        sent,
+        subject_key,
+        body,
     )
-
-    background_tasks.add(task)
-    task.add_done_callback(background_tasks.discard)
 
 
 # ---------- АВТОМАТИЧЕСКОЕ ОБНАРУЖЕНИЕ ФОТО-ДЗ ----------
@@ -1224,6 +1322,15 @@ async def homework_message(message: Message):
     )
 )
 
+@dp.message(
+    F.chat.id == GROUP_2_ID,
+    F.photo,
+    lambda m: (
+        m.from_user is not None
+        and (m.chat.id, m.from_user.id) not in pending_dz
+        and (m.chat.id, m.from_user.id) not in forwarding_users
+    )
+)
 async def photo_homework_message(message: Message):
     if not message.caption:
         return
@@ -1243,26 +1350,26 @@ async def photo_homework_message(message: Message):
         "source_message_id": message.message_id,
     }
 
-    # Вместо немедленного сохранения спрашиваем подтверждение.
-    sent = await bot.send_message(
-        message.chat.id,
-        confirm_text(TIMER_SECONDS),
-        reply_markup=cancel_kb(),
-        reply_parameters=ReplyParameters(
-            message_id=message.message_id,
-            allow_sending_without_reply=True,
-        ),
-    )
+    try:
+        sent = await message.reply(
+            confirm_text(TIMER_SECONDS),
+            reply_markup=cancel_kb(),
+        )
 
-    timer_key = (sent.chat.id, sent.message_id)
-    pending.add(timer_key)
+        await start_homework_timer(
+            sent,
+            subject_key,
+            homework,
+        )
 
-    task = asyncio.create_task(
-        run_timer(sent, subject_key, homework)
-    )
+        logging.info(
+            "Запущен таймер фото-ДЗ: предмет=%s, file_id=%s",
+            subject_key,
+            homework["file_id"],
+        )
 
-    background_tasks.add(task)
-    task.add_done_callback(background_tasks.discard)
+    except TelegramAPIError:
+        logging.exception("Ошибка запуска таймера фото-ДЗ")
 
 
 # ---------- ОТКАЗ ОТ АВТОМАТИЧЕСКОЙ ЗАПИСИ ----------
